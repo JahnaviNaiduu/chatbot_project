@@ -17,6 +17,8 @@ from auth.seed import seed_users
 from auth.routes import router as auth_router
 from auth.dependencies import get_current_user, get_db, require_write_access
 from agent import DatabaseAgent
+from mcp_server import set_session_source, reset_session_source
+import db_connection as db_conn
 
 # ==========================================
 # LOGGING — centralized with file + console
@@ -75,6 +77,15 @@ def _evict_stale_agents() -> None:
     oldest_key = min(_agent_instances, key=lambda k: _agent_instances[k][1])
     logger.info(f"Evicting stale conversation {oldest_key}")
     del _agent_instances[oldest_key]
+
+
+def _evict_user_agents(username: str) -> None:
+    """Remove all cached agents for a user (e.g. on disconnect/reconnect)."""
+    keys_to_remove = [k for k in _agent_instances if k.startswith(f"{username}:")]
+    for key in keys_to_remove:
+        del _agent_instances[key]
+    if keys_to_remove:
+        logger.info(f"Evicted {len(keys_to_remove)} cached agents for user '{username}'")
 
 
 def get_or_create_agent(username: str, role: str, conversation_id: Optional[str] = None) -> tuple:
@@ -159,6 +170,20 @@ class ChatResponse(BaseModel):
     steps: List[Dict[str, Any]]
     conversation_id: str
 
+class DBConnectRequest(BaseModel):
+    host: str = Field(..., min_length=1)
+    port: int = Field(default=5432, ge=1, le=65535)
+    database: str = Field(..., min_length=1)
+    username: str = Field(..., min_length=1)
+    password: str = Field(...)
+
+class DBTestRequest(BaseModel):
+    host: str = Field(..., min_length=1)
+    port: int = Field(default=5432, ge=1, le=65535)
+    database: str = Field(..., min_length=1)
+    username: str = Field(..., min_length=1)
+    password: str = Field(...)
+
 
 # ==========================================
 # PUBLIC ENDPOINTS
@@ -209,7 +234,16 @@ async def chat(
     logger.info(f"[{user.username}] Chat request: {request.question[:80]} (JWT role={user.role}, body role={request.role})")
     if request.role and request.role != user.role:
         logger.warning(f"[{user.username}] Body role '{request.role}' != JWT role '{user.role}'. Using JWT role.")
+
+    # Require an active DB connection
+    user_session_factory = db_conn.get_session_factory(user.username)
+    if not user_session_factory:
+        raise HTTPException(status_code=400, detail="No database connection. Please connect to a database first.")
+
     try:
+        # Set the user's dynamic DB session for MCP tools
+        set_session_source(user_session_factory)
+
         agent, conversation_id = get_or_create_agent(
             username=user.username,
             role=user.role,
@@ -226,6 +260,83 @@ async def chat(
     except Exception as e:
         logger.error(f"[{user.username}] Chat error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        reset_session_source()
+
+
+@app.post("/db/test")
+async def db_test(
+    request: DBTestRequest,
+    user = Depends(get_current_user),
+):
+    logger.info(f"[{user.username}] Testing DB connection to {request.host}:{request.port}/{request.database}")
+    result = db_conn.test_connection(
+        host=request.host,
+        port=request.port,
+        database=request.database,
+        username=request.username,
+        password=request.password,
+    )
+    return result
+
+
+@app.post("/db/connect")
+async def db_connect(
+    request: DBConnectRequest,
+    user = Depends(get_current_user),
+):
+    logger.info(f"[{user.username}] Connecting to {request.host}:{request.port}/{request.database}")
+    result = db_conn.store_connection(
+        user_key=user.username,
+        host=request.host,
+        port=request.port,
+        database=request.database,
+        username=request.username,
+        password=request.password,
+    )
+    return result
+
+
+@app.post("/db/disconnect")
+async def db_disconnect(
+    user = Depends(get_current_user),
+):
+    removed = db_conn.remove_connection(user.username)
+    if not removed:
+        raise HTTPException(status_code=404, detail="No active connection found")
+    _evict_user_agents(user.username)
+    return {"success": True, "message": "Disconnected"}
+
+
+@app.get("/db/status")
+async def db_status(
+    user = Depends(get_current_user),
+):
+    conn = db_conn.get_connection(user.username)
+    if conn:
+        alive = db_conn.verify_connection_alive(user.username)
+        return {
+            "connected": alive,
+            "database": conn["database"],
+            "host": conn["host"],
+            "port": conn["port"],
+            "username": conn["username"],
+        }
+    return {"connected": False}
+
+
+@app.get("/db/tables")
+async def db_tables(
+    user = Depends(get_current_user),
+):
+    """List all tables and columns from the user's connected database."""
+    conn = db_conn.get_connection(user.username)
+    if not conn:
+        raise HTTPException(status_code=404, detail="No active connection. Connect to a database first.")
+    tables = db_conn.get_tables(user.username)
+    if tables is None:
+        raise HTTPException(status_code=500, detail="Failed to inspect database schema.")
+    return {"tables": tables, "count": len(tables)}
 
 
 @app.get("/conversations/{conversation_id}")

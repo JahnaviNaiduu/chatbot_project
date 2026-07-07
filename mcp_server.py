@@ -1,12 +1,40 @@
 import json
-from typing import Optional
+import contextvars
+from typing import Optional, Callable
 
 from mcp.server.fastmcp import FastMCP
 from sqlalchemy import func
+from sqlalchemy.orm import sessionmaker
 from database import SessionLocal
 from models import Student, Teacher, Course
 
 mcp = FastMCP(name="Student Database MCP Server")
+
+# ==========================================
+# DYNAMIC SESSION CONTEXT
+# ==========================================
+# Allows per-user DB connections by overriding the session factory at request time.
+# Default: static SessionLocal from database.py
+# When a user connects their own DB, main.py sets this to their SessionLocal.
+
+_session_source: contextvars.ContextVar[Callable] = contextvars.ContextVar(
+    "session_source", default=SessionLocal
+)
+
+
+def _get_session():
+    """Get a DB session from the current context (user's connection or default)."""
+    return _session_source.get()()
+
+
+def set_session_source(session_factory: Callable):
+    """Set the session factory for the current request context."""
+    _session_source.set(session_factory)
+
+
+def reset_session_source():
+    """Reset to the default static session factory."""
+    _session_source.set(SessionLocal)
 
 
 def _json_response(data: dict) -> str:
@@ -21,7 +49,7 @@ def _json_response(data: dict) -> str:
 @mcp.tool()
 def get_students() -> str:
     """Get all students with their id, name, marks, and course_id."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         students = db.query(Student).all()
         return _json_response({
@@ -40,7 +68,7 @@ def get_students() -> str:
 @mcp.tool()
 def get_teachers() -> str:
     """Get all teachers with their id and teacher_name."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         teachers = db.query(Teacher).all()
         return _json_response({
@@ -59,7 +87,7 @@ def get_teachers() -> str:
 @mcp.tool()
 def get_courses() -> str:
     """Get all courses with their id, course_name, and teacher_id."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         courses = db.query(Course).all()
         return _json_response({
@@ -82,7 +110,7 @@ def get_courses() -> str:
 @mcp.tool()
 def count_students() -> str:
     """Get the total number of students."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         total = db.query(Student).count()
         return _json_response({"type": "analytics", "title": "Total Students", "data": {"total_students": total}})
@@ -93,7 +121,7 @@ def count_students() -> str:
 @mcp.tool()
 def count_teachers() -> str:
     """Get the total number of teachers."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         total = db.query(Teacher).count()
         return _json_response({"type": "analytics", "title": "Total Teachers", "data": {"total_teachers": total}})
@@ -104,7 +132,7 @@ def count_teachers() -> str:
 @mcp.tool()
 def count_courses() -> str:
     """Get the total number of courses."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         total = db.query(Course).count()
         return _json_response({"type": "analytics", "title": "Total Courses", "data": {"total_courses": total}})
@@ -119,7 +147,7 @@ def count_courses() -> str:
 @mcp.tool()
 def get_topper() -> str:
     """Get the student with the highest marks."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         student = db.query(Student).order_by(Student.marks.desc()).first()
         if student:
@@ -137,7 +165,7 @@ def get_topper() -> str:
 @mcp.tool()
 def get_lowest_student() -> str:
     """Get the student with the lowest marks."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         student = db.query(Student).order_by(Student.marks.asc()).first()
         if student:
@@ -155,7 +183,7 @@ def get_lowest_student() -> str:
 @mcp.tool()
 def get_average_marks() -> str:
     """Get the average marks of all students."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         avg = db.query(func.avg(Student.marks)).scalar()
         return _json_response({"type": "analytics", "title": "Average Marks", "data": {"average_marks": round(float(avg), 2) if avg else 0}})
@@ -166,7 +194,7 @@ def get_average_marks() -> str:
 @mcp.tool()
 def get_maximum_marks() -> str:
     """Get the maximum marks among all students."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         mx = db.query(func.max(Student.marks)).scalar()
         return _json_response({"type": "analytics", "title": "Maximum Marks", "data": {"maximum_marks": mx if mx else 0}})
@@ -177,7 +205,7 @@ def get_maximum_marks() -> str:
 @mcp.tool()
 def get_minimum_marks() -> str:
     """Get the minimum marks among all students."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         mn = db.query(func.min(Student.marks)).scalar()
         return _json_response({"type": "analytics", "title": "Minimum Marks", "data": {"minimum_marks": mn if mn else 0}})
@@ -192,7 +220,7 @@ def get_minimum_marks() -> str:
 @mcp.tool()
 def get_average_marks_for_course(course_name: str) -> str:
     """Get the average marks for students in a specific course. Parameter: course_name (string)."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         avg = db.query(func.avg(Student.marks)).join(Course, Student.course_id == Course.id).filter(Course.course_name == course_name).scalar()
         return _json_response({"type": "analytics", "title": f"Average Marks in {course_name}", "data": {"average_marks": round(float(avg), 2) if avg else 0}})
@@ -203,7 +231,7 @@ def get_average_marks_for_course(course_name: str) -> str:
 @mcp.tool()
 def get_maximum_marks_for_course(course_name: str) -> str:
     """Get the maximum marks for students in a specific course. Parameter: course_name (string)."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         mx = db.query(func.max(Student.marks)).join(Course, Student.course_id == Course.id).filter(Course.course_name == course_name).scalar()
         return _json_response({"type": "analytics", "title": f"Maximum Marks in {course_name}", "data": {"maximum_marks": mx if mx else 0}})
@@ -214,7 +242,7 @@ def get_maximum_marks_for_course(course_name: str) -> str:
 @mcp.tool()
 def get_minimum_marks_for_course(course_name: str) -> str:
     """Get the minimum marks for students in a specific course. Parameter: course_name (string)."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         mn = db.query(func.min(Student.marks)).join(Course, Student.course_id == Course.id).filter(Course.course_name == course_name).scalar()
         return _json_response({"type": "analytics", "title": f"Minimum Marks in {course_name}", "data": {"minimum_marks": mn if mn else 0}})
@@ -225,7 +253,7 @@ def get_minimum_marks_for_course(course_name: str) -> str:
 @mcp.tool()
 def get_topper_for_course(course_name: str) -> str:
     """Get the topper student in a specific course. Parameter: course_name (string)."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         student = db.query(Student).join(Course, Student.course_id == Course.id).filter(Course.course_name == course_name).order_by(Student.marks.desc()).first()
         if student:
@@ -247,7 +275,7 @@ def get_topper_for_course(course_name: str) -> str:
 @mcp.tool()
 def get_students_with_courses() -> str:
     """Get all students joined with their course names."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         results = db.query(
             Student.id, Student.name, Student.marks, Student.course_id, Course.course_name, Course.teacher_id
@@ -268,7 +296,7 @@ def get_students_with_courses() -> str:
 @mcp.tool()
 def get_students_with_teachers() -> str:
     """Get all students with their course and teacher names."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         results = db.query(
             Student.id, Student.name, Student.marks, Student.course_id, Course.course_name, Teacher.teacher_name
@@ -289,7 +317,7 @@ def get_students_with_teachers() -> str:
 @mcp.tool()
 def get_courses_with_teachers() -> str:
     """Get all courses with their teacher names."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         results = db.query(
             Course.id, Course.course_name, Teacher.teacher_name
@@ -314,7 +342,7 @@ def get_courses_with_teachers() -> str:
 @mcp.tool()
 def get_students_above_marks(marks: int) -> str:
     """Get students with marks strictly greater than the given value. Parameter: marks (integer)."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         students = db.query(Student).filter(Student.marks > marks).all()
         return _json_response({
@@ -333,7 +361,7 @@ def get_students_above_marks(marks: int) -> str:
 @mcp.tool()
 def get_students_below_marks(marks: int) -> str:
     """Get students with marks strictly less than the given value. Parameter: marks (integer)."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         students = db.query(Student).filter(Student.marks < marks).all()
         return _json_response({
@@ -352,7 +380,7 @@ def get_students_below_marks(marks: int) -> str:
 @mcp.tool()
 def search_student(name: str) -> str:
     """Search students by name (partial match, case-insensitive). Parameter: name (string)."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         students = db.query(Student).filter(Student.name.ilike(f"%{name}%")).all()
         return _json_response({
@@ -371,7 +399,7 @@ def search_student(name: str) -> str:
 @mcp.tool()
 def get_student_with_teacher(name: str) -> str:
     """Get a specific student with their course and teacher info. Parameter: name (string). Use this when asked about a specific student's teacher or course."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         result = db.query(
             Student.id, Student.name, Student.marks, Student.course_id, Course.course_name, Teacher.teacher_name
@@ -392,7 +420,7 @@ def get_student_with_teacher(name: str) -> str:
 @mcp.tool()
 def get_students_above_marks_in_course(marks: int, course_name: str) -> str:
     """Get students above a marks threshold in a specific course. Parameters: marks (integer), course_name (string)."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         results = db.query(
             Student.id, Student.name, Student.marks, Course.course_name
@@ -420,7 +448,7 @@ def get_students_above_marks_in_course(marks: int, course_name: str) -> str:
 @mcp.tool()
 def sort_students_by_marks_ascending() -> str:
     """Get all students sorted by marks in ascending order (lowest first)."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         students = db.query(Student).order_by(Student.marks.asc()).all()
         return _json_response({
@@ -439,7 +467,7 @@ def sort_students_by_marks_ascending() -> str:
 @mcp.tool()
 def sort_students_by_marks_descending() -> str:
     """Get all students sorted by marks in descending order (highest first)."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         students = db.query(Student).order_by(Student.marks.desc()).all()
         return _json_response({
@@ -458,7 +486,7 @@ def sort_students_by_marks_descending() -> str:
 @mcp.tool()
 def sort_students_alphabetically() -> str:
     """Get all students sorted alphabetically by name (A to Z)."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         students = db.query(Student).order_by(Student.name.asc()).all()
         return _json_response({
@@ -481,7 +509,7 @@ def sort_students_alphabetically() -> str:
 @mcp.tool()
 def get_first_five_students() -> str:
     """Get the first 5 students from the database."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         students = db.query(Student).limit(5).all()
         return _json_response({
@@ -500,7 +528,7 @@ def get_first_five_students() -> str:
 @mcp.tool()
 def get_students_paginated(offset: int = 0, limit: int = 10) -> str:
     """Get students with pagination. Parameters: offset (integer, default 0), limit (integer, default 10)."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         students = db.query(Student).offset(offset).limit(limit).all()
         total = db.query(Student).count()
@@ -525,7 +553,7 @@ def get_students_paginated(offset: int = 0, limit: int = 10) -> str:
 @mcp.tool()
 def get_students_per_course() -> str:
     """Get the number of students enrolled in each course."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         results = db.query(
             Course.course_name,
@@ -551,7 +579,7 @@ def get_students_per_course() -> str:
 @mcp.tool()
 def add_student(name: str, marks: int, course_id: Optional[int] = None) -> str:
     """Add a new student. Parameters: name (string), marks (integer), course_id (optional integer)."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         student = Student(name=name, marks=marks, course_id=course_id)
         db.add(student)
@@ -571,7 +599,7 @@ def add_student(name: str, marks: int, course_id: Optional[int] = None) -> str:
 @mcp.tool()
 def update_student_marks(student_id: int, marks: int) -> str:
     """Update marks for a student by ID. Parameters: student_id (integer), marks (integer)."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         student = db.query(Student).filter(Student.id == student_id).first()
         if student:
@@ -589,7 +617,7 @@ def update_student_marks(student_id: int, marks: int) -> str:
 @mcp.tool()
 def update_student_course(student_id: int, course_id: int) -> str:
     """Update course for a student by ID. Parameters: student_id (integer), course_id (integer)."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         student = db.query(Student).filter(Student.id == student_id).first()
         if student:
@@ -607,7 +635,7 @@ def update_student_course(student_id: int, course_id: int) -> str:
 @mcp.tool()
 def delete_student_by_id(student_id: int) -> str:
     """Delete a student by ID. Parameter: student_id (integer)."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         student = db.query(Student).filter(Student.id == student_id).first()
         if student:
@@ -629,7 +657,7 @@ def delete_student_by_id(student_id: int) -> str:
 @mcp.tool()
 def add_teacher(teacher_name: str) -> str:
     """Add a new teacher. Parameter: teacher_name (string)."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         teacher = Teacher(teacher_name=teacher_name)
         db.add(teacher)
@@ -649,7 +677,7 @@ def add_teacher(teacher_name: str) -> str:
 @mcp.tool()
 def delete_teacher_by_id(teacher_id: int) -> str:
     """Delete a teacher by ID. Parameter: teacher_id (integer)."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         teacher = db.query(Teacher).filter(Teacher.id == teacher_id).first()
         if teacher:
@@ -671,7 +699,7 @@ def delete_teacher_by_id(teacher_id: int) -> str:
 @mcp.tool()
 def add_course(course_name: str, teacher_id: int) -> str:
     """Add a new course. Parameters: course_name (string), teacher_id (integer)."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         course = Course(course_name=course_name, teacher_id=teacher_id)
         db.add(course)
@@ -691,7 +719,7 @@ def add_course(course_name: str, teacher_id: int) -> str:
 @mcp.tool()
 def delete_course_by_id(course_id: int) -> str:
     """Delete a course by ID. Parameter: course_id (integer)."""
-    db = SessionLocal()
+    db = _get_session()
     try:
         course = db.query(Course).filter(Course.id == course_id).first()
         if course:

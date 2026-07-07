@@ -2,6 +2,9 @@
 node_modules/
 __pycache__/
 *.pyc
+logs/*.log*
+.opencode/
+opencode.json
 dist/
 dist-ssr/
 *.local

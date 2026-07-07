@@ -208,10 +208,492 @@ function LoginPage({ onLogin }) {
 }
 
 // ==========================================
+// DB CONNECTION PAGE
+// ==========================================
+
+function DBConnectPage({ onBack, onConnected, requireConnection }) {
+  const [host, setHost] = useState("");
+  const [port, setPort] = useState("5432");
+  const [database, setDatabase] = useState("");
+  const [dbUser, setDbUser] = useState("");
+  const [dbPassword, setDbPassword] = useState("");
+  const [status, setStatus] = useState(null);
+  const [testResult, setTestResult] = useState(null);
+  const [testing, setTesting] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
+  const [tables, setTables] = useState(null);
+  const [loadingTables, setLoadingTables] = useState(false);
+  const [expandedTable, setExpandedTable] = useState(null);
+  const [formErrors, setFormErrors] = useState({});
+  const [schemaFilter, setSchemaFilter] = useState("");
+  const [connCopied, setConnCopied] = useState(false);
+
+  const loadTables = async () => {
+    setLoadingTables(true);
+    try {
+      const res = await api.get("/db/tables");
+      setTables(res.data.tables || []);
+    } catch {
+      setTables(null);
+    } finally {
+      setLoadingTables(false);
+    }
+  };
+
+  useEffect(() => {
+    api.get("/db/status").then((res) => {
+      setStatus(res.data);
+      if (res.data.connected) {
+        setHost(res.data.host || "");
+        setPort(String(res.data.port || "5432"));
+        setDatabase(res.data.database || "");
+        setDbUser(res.data.username || "");
+        loadTables();
+      }
+    }).catch(() => {});
+  }, []);
+
+  const validateForm = () => {
+    const errors = {};
+    if (!host.trim()) errors.host = "Host is required";
+    const portNum = parseInt(port);
+    if (!port || isNaN(portNum) || portNum < 1 || portNum > 65535) errors.port = "Valid port required (1-65535)";
+    if (!database.trim()) errors.database = "Database name is required";
+    if (!dbUser.trim()) errors.username = "Username is required";
+    if (!dbPassword) errors.password = "Password is required";
+    setFormErrors(errors);
+    return Object.keys(errors).length === 0;
+  };
+
+  const clearFieldError = (field) => {
+    setFormErrors((prev) => ({ ...prev, [field]: undefined }));
+    setTestResult(null);
+  };
+
+  const canSubmit = host.trim() && database.trim() && dbUser.trim() && dbPassword;
+
+  const connectionString = host.trim() && database.trim()
+    ? `postgresql://${dbUser || "user"}:***@${host}:${port}/${database}`
+    : null;
+
+  const handleCopyConnString = async () => {
+    if (!connectionString) return;
+    try {
+      await navigator.clipboard.writeText(connectionString);
+    } catch { /* silent */ }
+    setConnCopied(true);
+    setTimeout(() => setConnCopied(false), 2000);
+  };
+
+  const handleTest = async () => {
+    if (!validateForm()) return;
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const res = await api.post("/db/test", { host, port: parseInt(port), database, username: dbUser, password: dbPassword });
+      setTestResult(res.data);
+    } catch (err) {
+      setTestResult({ success: false, error: err.response?.data?.detail || err.message });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleConnect = async () => {
+    if (!validateForm()) return;
+    setConnecting(true);
+    setTestResult(null);
+    setTables(null);
+    setExpandedTable(null);
+    try {
+      const res = await api.post("/db/connect", { host, port: parseInt(port), database, username: dbUser, password: dbPassword });
+      if (res.data.success) {
+        setStatus({ connected: true, ...res.data });
+        await loadTables();
+        if (onConnected) onConnected();
+      }
+      setTestResult(res.data);
+    } catch (err) {
+      setTestResult({ success: false, error: err.response?.data?.detail || err.message });
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const handleDisconnect = async () => {
+    setDisconnecting(true);
+    try {
+      await api.post("/db/disconnect");
+      setStatus({ connected: false });
+      setTestResult(null);
+      setTables(null);
+      setExpandedTable(null);
+    } catch (err) {
+      setTestResult({ success: false, error: err.response?.data?.detail || err.message });
+    } finally {
+      setDisconnecting(false);
+    }
+  };
+
+  const isBusy = testing || connecting || disconnecting;
+  const isConnected = status?.connected;
+
+  const filteredTables = tables
+    ? tables.filter((t) => t.name.toLowerCase().includes(schemaFilter.toLowerCase()))
+    : [];
+
+  return (
+    <div className="app-container">
+      <header className="app-header">
+        <div className="header-info">
+          <h1>Database Connection</h1>
+          <p>{requireConnection && !isConnected ? "Connect to a database to continue" : "Manage your PostgreSQL connection"}</p>
+        </div>
+        <div className="header-controls">
+          <div className={`db-status-badge ${isConnected ? "" : "status-disconnected"}`}>
+            <span className="status-dot"></span>
+            {isConnected ? `${status.database}@${status.host}` : "Not Connected"}
+          </div>
+          {(!requireConnection || isConnected) && (
+            <button className="new-chat-button" onClick={onBack} aria-label="Back to chat">
+              Back to Chat
+            </button>
+          )}
+        </div>
+      </header>
+
+      <div className="db-connect-content">
+        {/* Hero Section */}
+        <div className="db-hero">
+          <div className="db-hero-icon-wrap">
+            <div className={`db-hero-ring ${isConnected ? "connected" : ""}`}></div>
+            <div className={`db-hero-ring-pulse ${isConnected ? "connected" : ""}`}></div>
+            <div className="db-hero-icon">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke={isConnected ? "#6ee7b7" : "#67e8f9"} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                <ellipse cx="12" cy="5" rx="9" ry="3" />
+                <path d="M21 12c0 1.66-4.03 3-9 3s-9-1.34-9-3" />
+                <path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5" />
+              </svg>
+            </div>
+          </div>
+          <div className="db-hero-status">
+            {isConnected ? "Connected" : "No Connection"}
+          </div>
+          <div className="db-hero-sub">
+            {isConnected
+              ? `${status.username}@${status.host}:${status.port}/${status.database}`
+              : "Enter your PostgreSQL credentials below"}
+          </div>
+        </div>
+
+        {/* Main Card */}
+        <div className="db-connect-card">
+          {isConnected && (
+            <div className="db-connected-badge">
+              <div className="db-connected-badge-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#6ee7b7" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="20 6 9 17 4 12" />
+                </svg>
+              </div>
+              <div className="db-connected-badge-text">
+                <h4>Connection Active</h4>
+                <p>ORM tables auto-created. Schema introspection ready.</p>
+              </div>
+            </div>
+          )}
+
+          <h2>PostgreSQL Credentials</h2>
+          <p className="db-connect-subtitle">
+            {isConnected
+              ? "Disconnect to change credentials"
+              : "Enter your database details to create a temporary session"}
+          </p>
+
+          <div className="db-connect-form">
+            <div className="db-form-row">
+              <div className="input-group" style={{ flex: 3 }}>
+                <label>Host</label>
+                <input
+                  type="text"
+                  value={host}
+                  onChange={(e) => { setHost(e.target.value); clearFieldError("host"); }}
+                  placeholder="localhost"
+                  className={formErrors.host ? "input-error" : ""}
+                  disabled={isConnected}
+                />
+                {formErrors.host && <span className="field-error">{formErrors.host}</span>}
+              </div>
+              <div className="input-group" style={{ flex: 1 }}>
+                <label>Port</label>
+                <input
+                  type="text"
+                  value={port}
+                  onChange={(e) => { setPort(e.target.value); clearFieldError("port"); }}
+                  placeholder="5432"
+                  className={formErrors.port ? "input-error" : ""}
+                  disabled={isConnected}
+                />
+                {formErrors.port && <span className="field-error">{formErrors.port}</span>}
+              </div>
+            </div>
+
+            <div className="input-group">
+              <label>Database</label>
+              <input
+                type="text"
+                value={database}
+                onChange={(e) => { setDatabase(e.target.value); clearFieldError("database"); }}
+                placeholder="mydb"
+                className={formErrors.database ? "input-error" : ""}
+                disabled={isConnected}
+              />
+              {formErrors.database && <span className="field-error">{formErrors.database}</span>}
+            </div>
+
+            <div className="db-form-row">
+              <div className="input-group" style={{ flex: 1 }}>
+                <label>Username</label>
+                <input
+                  type="text"
+                  value={dbUser}
+                  onChange={(e) => { setDbUser(e.target.value); clearFieldError("username"); }}
+                  placeholder="postgres"
+                  className={formErrors.username ? "input-error" : ""}
+                  disabled={isConnected}
+                />
+                {formErrors.username && <span className="field-error">{formErrors.username}</span>}
+              </div>
+              <div className="input-group" style={{ flex: 1 }}>
+                <label>Password</label>
+                <input
+                  type="password"
+                  value={dbPassword}
+                  onChange={(e) => { setDbPassword(e.target.value); clearFieldError("password"); }}
+                  placeholder="Enter password"
+                  className={formErrors.password ? "input-error" : ""}
+                  disabled={isConnected}
+                />
+                {formErrors.password && <span className="field-error">{formErrors.password}</span>}
+              </div>
+            </div>
+          </div>
+
+          {/* Connection String Preview */}
+          {connectionString && (
+            <div className="db-conn-string">
+              <code>{connectionString}</code>
+              <button className="db-conn-string-copy" onClick={handleCopyConnString} title={connCopied ? "Copied" : "Copy"}>
+                {connCopied ? (
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg>
+                ) : (
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                  </svg>
+                )}
+              </button>
+            </div>
+          )}
+
+          {/* Action Buttons */}
+          <div className="db-connect-actions">
+            {!isConnected && (
+              <button
+                className="db-test-button"
+                onClick={handleTest}
+                disabled={isBusy || !canSubmit}
+              >
+                {testing ? (
+                  <><span className="spinner-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" /></svg></span> Testing...</>
+                ) : "Test"}
+              </button>
+            )}
+            {isConnected ? (
+              <button
+                className="db-disconnect-button"
+                onClick={handleDisconnect}
+                disabled={disconnecting}
+              >
+                {disconnecting ? (
+                  <><span className="spinner-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" /></svg></span> Disconnecting...</>
+                ) : "Disconnect"}
+              </button>
+            ) : (
+              <button
+                className="db-connect-button"
+                onClick={handleConnect}
+                disabled={isBusy || !canSubmit}
+              >
+                {connecting ? (
+                  <><span className="spinner-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" /></svg></span> Connecting...</>
+                ) : "Connect"}
+              </button>
+            )}
+          </div>
+
+          {/* Result Feedback */}
+          {testResult && (
+            <div className={`db-result ${testResult.success ? "db-result-success" : "db-result-error"}`}>
+              {testResult.success ? (
+                <>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg>
+                  <span>{testResult.message || `Connected to ${testResult.database} on ${testResult.host}:${testResult.port}`}</span>
+                </>
+              ) : (
+                <>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="12" cy="12" r="10" />
+                    <line x1="15" y1="9" x2="9" y2="15" />
+                    <line x1="9" y1="9" x2="15" y2="15" />
+                  </svg>
+                  <span>{testResult.error || "Connection failed"}</span>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Schema Browser (when connected) */}
+        {isConnected && tables && (
+          <div className="db-schema-section">
+            <div className="db-tables-card">
+              <div className="db-tables-header">
+                <h3>Database Schema</h3>
+                <span className="db-tables-count">
+                  {loadingTables ? "Loading..." : `${tables.length} table${tables.length !== 1 ? "s" : ""}`}
+                </span>
+              </div>
+
+              {loadingTables ? (
+                <div className="db-tables-loading">
+                  <span className="spinner-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" /></svg></span>
+                  Inspecting schema...
+                </div>
+              ) : tables.length === 0 ? (
+                <div className="db-tables-empty">No tables found in this database</div>
+              ) : (
+                <>
+                  <div className="db-schema-search">
+                    <svg className="db-schema-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <circle cx="11" cy="11" r="8" />
+                      <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                    </svg>
+                    <input
+                      type="text"
+                      value={schemaFilter}
+                      onChange={(e) => setSchemaFilter(e.target.value)}
+                      placeholder="Filter tables..."
+                    />
+                  </div>
+                  <div className="db-tables-list">
+                    {filteredTables.length === 0 ? (
+                      <div className="db-tables-empty">No tables match "{schemaFilter}"</div>
+                    ) : (
+                      filteredTables.map((t) => (
+                        <div key={t.name} className={`db-table-item ${expandedTable === t.name ? "expanded" : ""}`}>
+                          <button
+                            className="db-table-name-btn"
+                            onClick={() => setExpandedTable(expandedTable === t.name ? null : t.name)}
+                          >
+                            <svg className="db-table-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                              <polyline points="9 18 15 12 9 6" />
+                            </svg>
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M3 3h18v18H3zM3 9h18M3 15h18M9 3v18" />
+                            </svg>
+                            <span className="db-table-label">{t.name}</span>
+                            <span className="db-table-col-count">{t.column_count} col{t.column_count !== 1 ? "s" : ""}</span>
+                          </button>
+                          {expandedTable === t.name && (
+                            <div className="db-table-columns">
+                              {t.columns.map((col) => (
+                                <div key={col.name} className="db-column-item">
+                                  <span className="db-column-name">{col.name}</span>
+                                  <span className="db-column-type">{col.type}</span>
+                                  {col.nullable === false && <span className="db-column-nn">NOT NULL</span>}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Info Panel (when disconnected) */}
+        {!isConnected && (
+          <div className="db-info-section">
+            <div className="db-info-grid">
+              <div className="db-info-card">
+                <div className="db-info-card-icon cyan">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                    <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                  </svg>
+                </div>
+                <div className="db-info-card-text">
+                  <h4>In-Memory Only</h4>
+                  <p>Your connection is stored in memory and never persisted to disk</p>
+                </div>
+              </div>
+              <div className="db-info-card">
+                <div className="db-info-card-icon emerald">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                  </svg>
+                </div>
+                <div className="db-info-card-text">
+                  <h4>Credentials Safe</h4>
+                  <p>Passwords are never logged or saved permanently</p>
+                </div>
+              </div>
+              <div className="db-info-card">
+                <div className="db-info-card-icon indigo">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="12" cy="12" r="10" />
+                    <polyline points="12 6 12 12 16 14" />
+                  </svg>
+                </div>
+                <div className="db-info-card-text">
+                  <h4>Session Scoped</h4>
+                  <p>Connection exists only for your current session</p>
+                </div>
+              </div>
+              <div className="db-info-card">
+                <div className="db-info-card-icon rose">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+                    <line x1="12" y1="2" x2="12" y2="12" />
+                  </svg>
+                </div>
+                <div className="db-info-card-text">
+                  <h4>Auto-Cleanup</h4>
+                  <p>Disconnecting or logging out removes everything</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ==========================================
 // MAIN APP (authenticated)
 // ==========================================
 
-function ChatApp({ user, onLogout }) {
+function ChatApp({ user, onLogout, onDBConnect }) {
   const [question, setQuestion] = useState("");
   const [messages, setMessages] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -408,6 +890,9 @@ function ChatApp({ user, onLogout }) {
               New Chat
             </button>
           )}
+          <button className="db-nav-button" onClick={onDBConnect} aria-label="Database connection settings">
+            DB Connect
+          </button>
           <button className="logout-button" onClick={onLogout} aria-label="Sign out">
             Sign Out
           </button>
@@ -530,22 +1015,79 @@ function App() {
     const stored = localStorage.getItem("user");
     return stored ? JSON.parse(stored) : null;
   });
+  const [view, setView] = useState("chat");
+  const [dbConnected, setDbConnected] = useState(null); // null = not yet checked
+
+  // Check DB connection status on mount and when user changes
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    api.get("/db/status")
+      .then((res) => {
+        if (cancelled) return;
+        setDbConnected(res.data.connected);
+        if (!res.data.connected) {
+          setView("db-connect");
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setDbConnected(false);
+        setView("db-connect");
+      });
+    return () => { cancelled = true; };
+  }, [user]);
 
   const handleLogin = (data) => {
     setUser({ username: data.username, role: data.role });
+    setView("db-connect");
   };
 
   const handleLogout = () => {
     localStorage.removeItem("token");
     localStorage.removeItem("user");
     setUser(null);
+    setDbConnected(null);
+    setView("chat");
+  };
+
+  const handleDBConnect = () => {
+    setView("db-connect");
+  };
+
+  const handleDBConnected = () => {
+    setDbConnected(true);
+    setView("chat");
+  };
+
+  const handleDBBack = () => {
+    if (dbConnected) {
+      setView("chat");
+    }
   };
 
   if (!user) {
     return <LoginPage onLogin={handleLogin} />;
   }
 
-  return <ChatApp key={user.username} user={user} onLogout={handleLogout} />;
+  if (dbConnected === null) {
+    return (
+      <div className="app-container" style={{ justifyContent: "center", alignItems: "center" }}>
+        <div className="spinner-icon" style={{ marginBottom: 16 }}>
+          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="var(--accent-cyan)" strokeWidth="2.5" strokeLinecap="round">
+            <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" />
+          </svg>
+        </div>
+        <p style={{ color: "var(--text-muted)", fontSize: 14 }}>Checking database connection...</p>
+      </div>
+    );
+  }
+
+  if (view === "db-connect") {
+    return <DBConnectPage onBack={handleDBBack} onConnected={handleDBConnected} requireConnection={!dbConnected} />;
+  }
+
+  return <ChatApp key={user.username} user={user} onLogout={handleLogout} onDBConnect={handleDBConnect} />;
 }
 
 export default App;
